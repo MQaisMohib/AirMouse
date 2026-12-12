@@ -1,0 +1,106 @@
+"""
+UI Overlay Module
+-----------------
+Draws the active tracking box, FPS counter, active/paused status,
+and current gesture label onto the OpenCV preview window.
+"""
+
+import cv2
+
+import config
+
+
+def draw_hud(
+    frame_bgr,
+    fps: float,
+    is_paused: bool,
+    gesture_label: str,
+    pause_progress: float = 0.0,
+) -> None:
+    """Draw the tracking region box and status HUD on the camera frame."""
+    height, width = frame_bgr.shape[:2]
+
+    # 1. Draw the inner active tracking box
+    x1 = int(config.BOX_MARGIN_LEFT * width)
+    y1 = int(config.BOX_MARGIN_TOP * height)
+    x2 = int((1.0 - config.BOX_MARGIN_RIGHT) * width)
+    y2 = int((1.0 - config.BOX_MARGIN_BOTTOM) * height)
+
+    box_color = config.BOX_COLOR_PAUSED if is_paused else config.BOX_COLOR_ACTIVE
+    cv2.rectangle(frame_bgr, (x1, y1), (x2, y2), box_color, 2)
+
+    # 2. Semi-transparent top status bar
+    overlay = frame_bgr.copy()
+    cv2.rectangle(overlay, (0, 0), (width, 48), (20, 20, 20), -1)
+    cv2.addWeighted(overlay, 0.65, frame_bgr, 0.35, 0, frame_bgr)
+
+    # Status badge (ACTIVE / PAUSED)
+    state_text = "PAUSED" if is_paused else "ACTIVE"
+    state_color = (0, 165, 255) if is_paused else (0, 230, 120)
+    cv2.putText(
+        frame_bgr,
+        f"STATE: {state_text}",
+        (14, 31),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.7,
+        state_color,
+        2,
+        cv2.LINE_AA,
+    )
+
+    # Current gesture label
+    cv2.putText(
+        frame_bgr,
+        f"GESTURE: {gesture_label}",
+        (220, 31),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.7,
+        (240, 240, 240),
+        2,
+        cv2.LINE_AA,
+    )
+
+    # FPS counter on top-right
+    cv2.putText(
+        frame_bgr,
+        f"FPS: {fps:.1f}",
+        (width - 135, 31),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.7,
+        (200, 230, 255),
+        2,
+        cv2.LINE_AA,
+    )
+
+    # 3. Optional open-palm pause progress bar
+    if pause_progress > 0.0:
+        bar_width = 220
+        bar_x = (width - bar_width) // 2
+        bar_y = 62
+        cv2.rectangle(
+            frame_bgr,
+            (bar_x, bar_y),
+            (bar_x + bar_width, bar_y + 12),
+            (60, 60, 60),
+            -1,
+        )
+        fill_w = int(bar_width * min(max(pause_progress, 0.0), 1.0))
+        cv2.rectangle(
+            frame_bgr,
+            (bar_x, bar_y),
+            (bar_x + fill_w, bar_y + 12),
+            (0, 200, 255),
+            -1,
+        )
+
+    # 4. Subtle bottom shortcut hint
+    cv2.putText(
+        frame_bgr,
+        "Hotkeys: Ctrl+Alt+P (or P) = Pause/Resume  |  Ctrl+Alt+Q (or Q/Esc) = Quit",
+        (14, height - 14),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.5,
+        (210, 210, 210),
+        1,
+        cv2.LINE_AA,
+    )

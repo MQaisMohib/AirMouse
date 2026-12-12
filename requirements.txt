@@ -1,0 +1,6 @@
+# Verified compatible versions for Python 3.12 (64-bit) on Windows
+# (Global hotkeys use Python's built-in ctypes/Win32 API; no extra package needed.)
+opencv-python==5.1.0.95
+mediapipe==1.4.0
+pyautogui==0.9.54
+numpy==2.5.5
