@@ -5,6 +5,8 @@ Draws the active tracking box, FPS counter, active/paused status,
 and current gesture label onto the OpenCV preview window.
 """
 
+from typing import Optional, Tuple
+
 import cv2
 
 import config
@@ -16,6 +18,10 @@ def draw_hud(
     is_paused: bool,
     gesture_label: str,
     pause_progress: float = 0.0,
+    left_ratio: Optional[float] = None,
+    is_left_pinching: bool = False,
+    left_click_flash: bool = False,
+    pinch_points: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None,
 ) -> None:
     """Draw the tracking region box and status HUD on the camera frame."""
     height, width = frame_bgr.shape[:2]
@@ -93,7 +99,58 @@ def draw_hud(
             -1,
         )
 
-    # 4. Subtle bottom shortcut hint
+    # 4. Live thumb-index pinch line, ratio/threshold readout, and LEFT CLICK flash
+    if pinch_points is not None:
+        (tx, ty), (ix, iy) = pinch_points
+        p_thumb = (int(tx * width), int(ty * height))
+        p_index = (int(ix * width), int(iy * height))
+        line_color = (0, 255, 0) if is_left_pinching else (0, 200, 255)
+        thickness = 3 if is_left_pinching else 2
+        cv2.line(frame_bgr, p_thumb, p_index, line_color, thickness, cv2.LINE_AA)
+
+    ratio_text = (
+        f"PINCH: {left_ratio:.2f} / THR: {config.PINCH_START_RATIO:.2f}"
+        if left_ratio is not None
+        else f"PINCH: -- / THR: {config.PINCH_START_RATIO:.2f}"
+    )
+    ratio_color = (0, 255, 0) if is_left_pinching else (230, 230, 230)
+    cv2.putText(
+        frame_bgr,
+        ratio_text,
+        (14, 74),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.65,
+        (20, 20, 20),
+        4,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        frame_bgr,
+        ratio_text,
+        (14, 74),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.65,
+        ratio_color,
+        2,
+        cv2.LINE_AA,
+    )
+
+    if left_click_flash:
+        badge_text = "LEFT CLICK"
+        cv2.rectangle(frame_bgr, (width - 210, 56), (width - 14, 94), (0, 140, 0), -1)
+        cv2.rectangle(frame_bgr, (width - 210, 56), (width - 14, 94), (0, 255, 0), 2)
+        cv2.putText(
+            frame_bgr,
+            badge_text,
+            (width - 196, 83),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    # 5. Subtle bottom shortcut hint
     cv2.putText(
         frame_bgr,
         "Hotkeys: Ctrl+Alt+P (or P) = Pause/Resume  |  Ctrl+Alt+Q (or Q/Esc) = Quit",

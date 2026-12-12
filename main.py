@@ -134,10 +134,21 @@ def main() -> None:
             landmarks = tracker.detect(frame, timestamp_ms)
 
             pause_progress = 0.0
+            left_ratio = None
+            is_left_pinching = False
+            left_click_flash = False
+            pinch_points = None
             if landmarks is not None:
                 HandTracker.draw_landmarks(frame, landmarks)
                 action = detector.update(landmarks, now, is_paused=is_paused)
                 pause_progress = action.pause_progress
+                left_ratio = action.left_ratio
+                is_left_pinching = action.is_left_pinching
+                left_click_flash = action.left_click_flash
+                pinch_points = (
+                    (landmarks[4][0], landmarks[4][1]),
+                    (landmarks[8][0], landmarks[8][1]),
+                )
 
                 if action.toggle_pause:
                     is_paused = not is_paused
@@ -175,6 +186,10 @@ def main() -> None:
                 is_paused=is_paused,
                 gesture_label=gesture_label,
                 pause_progress=pause_progress,
+                left_ratio=left_ratio,
+                is_left_pinching=is_left_pinching,
+                left_click_flash=left_click_flash,
+                pinch_points=pinch_points,
             )
 
             if config.SHOW_PREVIEW:

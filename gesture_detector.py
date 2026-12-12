@@ -28,6 +28,9 @@ class GestureResult:
     scroll_amount: int = 0
     toggle_pause: bool = False
     pause_progress: float = 0.0
+    left_ratio: Optional[float] = None
+    is_left_pinching: bool = False
+    left_click_flash: bool = False
 
 
 class GestureDetector:
@@ -41,10 +44,12 @@ class GestureDetector:
         self._left_pinch_start_time = 0.0
         self._right_pinch_start_time = 0.0
         self._last_left_click_time = 0.0
+        self._last_left_click_any_time = 0.0
         self._last_right_click_time = 0.0
 
-        # Scroll state
-        self._prev_scroll_y: Optional[float] = None
+        # Continuous joystick-style scroll state
+        self._scroll_neutral_y: Optional[float] = None
+        self._prev_scroll_time: Optional[float] = None
         self._scroll_accum = 0.0
 
         # Open-palm pause/resume state
@@ -54,6 +59,13 @@ class GestureDetector:
         # Brief display timer so click labels remain readable on the HUD
         self._flash_label = ""
         self._flash_until = 0.0
+        self._left_click_flash_until = 0.0
+
+    def _reset_scroll_state(self) -> None:
+        """Clear continuous scroll anchor and accumulator."""
+        self._scroll_neutral_y = None
+        self._prev_scroll_time = None
+        self._scroll_accum = 0.0
 
     def reset(self, keep_palm_state: bool = False) -> None:
         """Clear active pinch/drag/scroll state when hand is lost or paused."""
@@ -63,10 +75,11 @@ class GestureDetector:
         self._left_pinch_start_time = 0.0
         self._right_pinch_start_time = 0.0
         self._last_left_click_time = 0.0
-        self._prev_scroll_y = None
-        self._scroll_accum = 0.0
+        self._last_left_click_any_time = 0.0
+        self._reset_scroll_state()
         self._flash_label = ""
         self._flash_until = 0.0
+        self._left_click_flash_until = 0.0
         if not keep_palm_state:
             self._palm_start_time = None
             self._palm_latched = False
@@ -108,10 +121,17 @@ class GestureDetector:
 
         hand_scale = self._distance(wrist, middle_mcp)
         if hand_scale < 1e-4:
+            self._reset_scroll_state()
             return GestureResult(label="Hand Too Small", allow_cursor_move=False)
 
         left_ratio = self._distance(thumb_tip, index_tip) / hand_scale
         right_ratio = self._distance(thumb_tip, middle_tip) / hand_scale
+
+        def _with_pinch_info(res: GestureResult) -> GestureResult:
+            res.left_ratio = left_ratio
+            res.is_left_pinching = self._left_pinching
+            res.left_click_flash = now < self._left_click_flash_until
+            return res
 
         index_up = self._is_finger_up(landmarks, 8, 6)
         middle_up = self._is_finger_up(landmarks, 12, 10)
@@ -131,14 +151,13 @@ class GestureDetector:
         # --- 1. Open Palm (Hold 1s to Pause / Resume) ---
         is_open_palm = index_up and middle_up and ring_up and pinky_up and not_pinching
         if is_open_palm:
-            self._prev_scroll_y = None
-            self._scroll_accum = 0.0
+            self._reset_scroll_state()
             if self._palm_latched:
-                return GestureResult(
+                return _with_pinch_info(GestureResult(
                     label="Lower Palm" if not is_paused else "Paused (Lower Palm)",
                     allow_cursor_move=False,
                     pause_progress=0.0,
-                )
+                ))
 
             if self._palm_start_time is None:
                 self._palm_start_time = now
@@ -149,18 +168,18 @@ class GestureDetector:
                 self._palm_latched = True
                 self._palm_start_time = None
                 self.reset(keep_palm_state=True)
-                return GestureResult(
+                return _with_pinch_info(GestureResult(
                     label="Paused" if not is_paused else "Resumed",
                     allow_cursor_move=False,
                     toggle_pause=True,
                     pause_progress=0.0,
-                )
+                ))
 
-            return GestureResult(
+            return _with_pinch_info(GestureResult(
                 label="Hold Palm...",
                 allow_cursor_move=False,
                 pause_progress=progress,
-            )
+            ))
         else:
             # Palm lowered: reset timer and unlatch so it can toggle next time
             self._palm_start_time = None
@@ -169,34 +188,47 @@ class GestureDetector:
         # While paused, ignore all cursor/click/scroll gestures
         if is_paused:
             self.reset(keep_palm_state=True)
-            return GestureResult(label="Paused", allow_cursor_move=False)
+            return _with_pinch_info(GestureResult(label="Paused", allow_cursor_move=False))
 
-        # --- 2. Scroll Mode (Index + Middle Up, Ring + Pinky Down, Not Pinching) ---
+        # --- 2. Continuous Scroll Mode (Index + Middle Up, Ring + Pinky Down, Not Pinching) ---
         is_scroll_pose = index_up and middle_up and ring_down and pinky_down and not_pinching
         if is_scroll_pose:
             curr_y = (index_tip[1] + middle_tip[1]) * 0.5
             scroll_amount = 0
-            if self._prev_scroll_y is not None:
-                delta_y = self._prev_scroll_y - curr_y  # Upward hand motion > 0
-                if abs(delta_y) > config.SCROLL_DEADZONE:
-                    self._scroll_accum += delta_y * config.SCROLL_SENSITIVITY
+            if self._scroll_neutral_y is None or self._prev_scroll_time is None:
+                self._scroll_neutral_y = curr_y
+                self._prev_scroll_time = now
+                self._scroll_accum = 0.0
+            else:
+                dt = max(0.0, min(now - self._prev_scroll_time, 0.1))
+                self._prev_scroll_time = now
+                offset = self._scroll_neutral_y - curr_y  # Above neutral (> 0) = scroll up
+                if abs(offset) <= config.SCROLL_NEUTRAL_ZONE:
+                    self._scroll_accum = 0.0
+                else:
+                    direction = 1.0 if offset > 0.0 else -1.0
+                    span = max(config.SCROLL_FULL_SPEED_OFFSET - config.SCROLL_NEUTRAL_ZONE, 1e-4)
+                    intensity = min((abs(offset) - config.SCROLL_NEUTRAL_ZONE) / span, 1.0)
+                    speed = intensity * config.SCROLL_SPEED
+                    self._scroll_accum += direction * speed * dt
                     scroll_amount = int(self._scroll_accum)
                     self._scroll_accum -= scroll_amount
-            self._prev_scroll_y = curr_y
-            return GestureResult(
+            return _with_pinch_info(GestureResult(
                 label="Scrolling",
                 allow_cursor_move=False,
                 scroll_amount=scroll_amount,
-            )
+            ))
         else:
-            self._prev_scroll_y = None
-            self._scroll_accum = 0.0
+            self._reset_scroll_state()
 
         result = GestureResult(label="Cursor Move", allow_cursor_move=True)
 
         # --- 3. Left Pinch (Thumb + Index): Left Click, Double-Click (Option A), Drag ---
         if not self._left_pinching:
-            if left_ratio < config.PINCH_START_RATIO:
+            if (
+                left_ratio < config.PINCH_START_RATIO
+                and (now - self._last_left_click_any_time) >= config.LEFT_CLICK_COOLDOWN
+            ):
                 self._left_pinching = True
                 self._left_pinch_start_time = now
                 self._drag_started = False
@@ -211,15 +243,17 @@ class GestureDetector:
                     self._set_flash("Drop", now)
                 else:
                     result.left_click = True
+                    self._last_left_click_any_time = now
+                    self._left_click_flash_until = now + config.LEFT_CLICK_FLASH_TIME
                     if (
                         self._last_left_click_time > 0.0
                         and (now - self._last_left_click_time) <= config.DOUBLE_CLICK_WINDOW
                     ):
                         self._last_left_click_time = 0.0
-                        self._set_flash("Double Click", now)
+                        self._set_flash("Double Click", now, duration=config.LEFT_CLICK_FLASH_TIME)
                     else:
                         self._last_left_click_time = now
-                        self._set_flash("Left Click", now)
+                        self._set_flash("LEFT CLICK", now, duration=config.LEFT_CLICK_FLASH_TIME)
 
         if self._left_pinching:
             pinch_elapsed = now - self._left_pinch_start_time
@@ -239,7 +273,7 @@ class GestureDetector:
                     and (now - self._last_left_click_time) <= config.DOUBLE_CLICK_WINDOW
                 ):
                     result.allow_cursor_move = False
-            return result
+            return _with_pinch_info(result)
 
         # Keep cursor still between the 1st click release and the 2nd pinch (Option A)
         if (
@@ -250,7 +284,7 @@ class GestureDetector:
             result.label = (
                 self._flash_label if now < self._flash_until else "Double-Click Window"
             )
-            return result
+            return _with_pinch_info(result)
 
         # --- 4. Right Pinch (Thumb + Middle): Right Click ---
         if not self._right_pinching:
@@ -271,9 +305,9 @@ class GestureDetector:
             if (now - self._right_pinch_start_time) < config.PINCH_FREEZE_TIME:
                 result.allow_cursor_move = False
             result.label = self._flash_label if now < self._flash_until else "Right Pinch"
-            return result
+            return _with_pinch_info(result)
 
         if now < self._flash_until and self._flash_label:
             result.label = self._flash_label
 
-        return result
+        return _with_pinch_info(result)
