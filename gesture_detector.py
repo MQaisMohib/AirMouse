@@ -40,6 +40,11 @@ class GestureDetector:
         self._left_pinching = False
         self._right_pinching = False
         self._drag_started = False
+        self._drag_source: Optional[str] = None
+
+        self._fist_active = False
+        self._fist_drag_started = False
+        self._fist_start_time = 0.0
 
         self._left_pinch_start_time = 0.0
         self._right_pinch_start_time = 0.0
@@ -47,10 +52,11 @@ class GestureDetector:
         self._last_left_click_any_time = 0.0
         self._last_right_click_time = 0.0
 
-        # Continuous joystick-style scroll state
+        # Continuous joystick-style scroll state & click lockout
         self._scroll_neutral_y: Optional[float] = None
         self._prev_scroll_time: Optional[float] = None
         self._scroll_accum = 0.0
+        self._scroll_lockout_until = 0.0
 
         # Open-palm pause/resume state
         self._palm_start_time: Optional[float] = None
@@ -72,10 +78,15 @@ class GestureDetector:
         self._left_pinching = False
         self._right_pinching = False
         self._drag_started = False
+        self._drag_source = None
+        self._fist_active = False
+        self._fist_drag_started = False
+        self._fist_start_time = 0.0
         self._left_pinch_start_time = 0.0
         self._right_pinch_start_time = 0.0
         self._last_left_click_time = 0.0
         self._last_left_click_any_time = 0.0
+        self._scroll_lockout_until = 0.0
         self._reset_scroll_state()
         self._flash_label = ""
         self._flash_until = 0.0
@@ -149,9 +160,20 @@ class GestureDetector:
         )
 
         # --- 1. Open Palm (Hold 1s to Pause / Resume) ---
-        is_open_palm = index_up and middle_up and ring_up and pinky_up and not_pinching
+        is_open_palm = (
+            config.ENABLE_PALM_PAUSE
+            and not self._fist_active
+            and index_up
+            and middle_up
+            and ring_up
+            and pinky_up
+            and not_pinching
+        )
         if is_open_palm:
             self._reset_scroll_state()
+            self._left_pinching = False
+            self._right_pinching = False
+            self._last_left_click_time = 0.0
             if self._palm_latched:
                 return _with_pinch_info(GestureResult(
                     label="Lower Palm" if not is_paused else "Paused (Lower Palm)",
@@ -185,14 +207,81 @@ class GestureDetector:
             self._palm_start_time = None
             self._palm_latched = False
 
-        # While paused, ignore all cursor/click/scroll gestures
+        # While paused, ignore all cursor/click/scroll/drag gestures
         if is_paused:
             self.reset(keep_palm_state=True)
             return _with_pinch_info(GestureResult(label="Paused", allow_cursor_move=False))
 
+        # --- 1b. Fist-to-Drag (All 4 fingers curled; thumb ignored) ---
+        max_curl_ratio = max(
+            self._distance(landmarks[tip], landmarks[mcp]) / hand_scale
+            for tip, mcp in ((8, 5), (12, 9), (16, 13), (20, 17))
+        )
+        if not self._fist_active:
+            if (
+                config.ENABLE_FIST_DRAG
+                and self._drag_source != "pinch"
+                and max_curl_ratio < config.FIST_CURL_RATIO
+            ):
+                self._fist_active = True
+                self._fist_start_time = now
+                self._fist_drag_started = False
+                self._left_pinching = False
+                self._right_pinching = False
+                self._last_left_click_time = 0.0
+                self._reset_scroll_state()
+        else:
+            if max_curl_ratio > config.FIST_RELEASE_RATIO or not config.ENABLE_FIST_DRAG:
+                self._fist_active = False
+                self._left_pinching = False
+                self._right_pinching = False
+                self._last_left_click_time = 0.0
+                self._last_left_click_any_time = now
+                if self._fist_drag_started:
+                    self._fist_drag_started = False
+                    self._drag_source = None
+                    self._set_flash("Drop", now)
+                    return _with_pinch_info(GestureResult(
+                        label="Drop",
+                        allow_cursor_move=True,
+                        end_drag=True,
+                    ))
+
+        if self._fist_active:
+            fist_elapsed = now - self._fist_start_time
+            if not self._fist_drag_started and fist_elapsed >= config.FIST_HOLD_TIME:
+                self._fist_drag_started = True
+                self._drag_source = "fist"
+                return _with_pinch_info(GestureResult(
+                    label="Fist Drag",
+                    allow_cursor_move=True,
+                    start_drag=True,
+                ))
+            if self._fist_drag_started:
+                return _with_pinch_info(GestureResult(
+                    label="Fist Drag",
+                    allow_cursor_move=True,
+                ))
+            return _with_pinch_info(GestureResult(
+                label="Fist Hold",
+                allow_cursor_move=(fist_elapsed >= config.FIST_FREEZE_TIME),
+            ))
+
         # --- 2. Continuous Scroll Mode (Index + Middle Up, Ring + Pinky Down, Not Pinching) ---
-        is_scroll_pose = index_up and middle_up and ring_down and pinky_down and not_pinching
+        is_scroll_pose = (
+            config.ENABLE_SCROLL
+            and self._drag_source is None
+            and index_up
+            and middle_up
+            and ring_down
+            and pinky_down
+            and not_pinching
+        )
         if is_scroll_pose:
+            self._scroll_lockout_until = now + config.SCROLL_CLICK_LOCKOUT
+            self._left_pinching = False
+            self._right_pinching = False
+            self._last_left_click_time = 0.0
             curr_y = (index_tip[1] + middle_tip[1]) * 0.5
             scroll_amount = 0
             if self._scroll_neutral_y is None or self._prev_scroll_time is None:
@@ -221,63 +310,84 @@ class GestureDetector:
         else:
             self._reset_scroll_state()
 
+        in_scroll_lockout = now < self._scroll_lockout_until
         result = GestureResult(label="Cursor Move", allow_cursor_move=True)
 
         # --- 3. Left Pinch (Thumb + Index): Left Click, Double-Click (Option A), Drag ---
-        if not self._left_pinching:
-            if (
-                left_ratio < config.PINCH_START_RATIO
-                and (now - self._last_left_click_any_time) >= config.LEFT_CLICK_COOLDOWN
-            ):
-                self._left_pinching = True
-                self._left_pinch_start_time = now
-                self._drag_started = False
-                self._right_pinching = False
-        else:
-            if left_ratio > config.PINCH_RELEASE_RATIO:
-                self._left_pinching = False
-                if self._drag_started:
-                    result.end_drag = True
+        left_pinch_enabled = config.ENABLE_LEFT_CLICK or config.ENABLE_PINCH_DRAG
+        if left_pinch_enabled:
+            if not self._left_pinching:
+                if (
+                    not in_scroll_lockout
+                    and self._drag_source != "fist"
+                    and left_ratio < config.PINCH_START_RATIO
+                    and (now - self._last_left_click_any_time) >= config.LEFT_CLICK_COOLDOWN
+                ):
+                    self._left_pinching = True
+                    self._left_pinch_start_time = now
                     self._drag_started = False
-                    self._last_left_click_time = 0.0
-                    self._set_flash("Drop", now)
+                    self._right_pinching = False
+            else:
+                if left_ratio > config.PINCH_RELEASE_RATIO:
+                    self._left_pinching = False
+                    if self._drag_started:
+                        result.end_drag = True
+                        self._drag_started = False
+                        self._drag_source = None
+                        self._last_left_click_time = 0.0
+                        self._set_flash("Drop", now)
+                    elif config.ENABLE_LEFT_CLICK and not in_scroll_lockout:
+                        result.left_click = True
+                        self._last_left_click_any_time = now
+                        self._left_click_flash_until = now + config.LEFT_CLICK_FLASH_TIME
+                        if (
+                            config.ENABLE_DOUBLE_CLICK
+                            and self._last_left_click_time > 0.0
+                            and (now - self._last_left_click_time) <= config.DOUBLE_CLICK_WINDOW
+                        ):
+                            self._last_left_click_time = 0.0
+                            self._set_flash("Double Click", now, duration=config.LEFT_CLICK_FLASH_TIME)
+                        else:
+                            self._last_left_click_time = now if config.ENABLE_DOUBLE_CLICK else 0.0
+                            self._set_flash("LEFT CLICK", now, duration=config.LEFT_CLICK_FLASH_TIME)
+
+            if self._left_pinching:
+                pinch_elapsed = now - self._left_pinch_start_time
+                if (
+                    config.ENABLE_PINCH_DRAG
+                    and not in_scroll_lockout
+                    and not self._drag_started
+                    and pinch_elapsed >= config.DRAG_HOLD_TIME
+                ):
+                    self._drag_started = True
+                    self._drag_source = "pinch"
+                    result.start_drag = True
+
+                if self._drag_started:
+                    result.label = "Dragging"
+                    result.allow_cursor_move = True
                 else:
-                    result.left_click = True
-                    self._last_left_click_any_time = now
-                    self._left_click_flash_until = now + config.LEFT_CLICK_FLASH_TIME
-                    if (
-                        self._last_left_click_time > 0.0
+                    result.label = "Pinch Hold"
+                    if pinch_elapsed < config.PINCH_FREEZE_TIME:
+                        result.allow_cursor_move = False
+                    elif (
+                        config.ENABLE_DOUBLE_CLICK
+                        and self._last_left_click_time > 0.0
                         and (now - self._last_left_click_time) <= config.DOUBLE_CLICK_WINDOW
                     ):
-                        self._last_left_click_time = 0.0
-                        self._set_flash("Double Click", now, duration=config.LEFT_CLICK_FLASH_TIME)
-                    else:
-                        self._last_left_click_time = now
-                        self._set_flash("LEFT CLICK", now, duration=config.LEFT_CLICK_FLASH_TIME)
-
-        if self._left_pinching:
-            pinch_elapsed = now - self._left_pinch_start_time
-            if not self._drag_started and pinch_elapsed >= config.DRAG_HOLD_TIME:
-                self._drag_started = True
-                result.start_drag = True
-
-            if self._drag_started:
-                result.label = "Dragging"
-                result.allow_cursor_move = True
-            else:
-                result.label = "Pinch Hold"
-                if pinch_elapsed < config.PINCH_FREEZE_TIME:
-                    result.allow_cursor_move = False
-                elif (
-                    self._last_left_click_time > 0.0
-                    and (now - self._last_left_click_time) <= config.DOUBLE_CLICK_WINDOW
-                ):
-                    result.allow_cursor_move = False
-            return _with_pinch_info(result)
+                        result.allow_cursor_move = False
+                return _with_pinch_info(result)
+        else:
+            self._left_pinching = False
+            self._drag_started = False
+            self._last_left_click_time = 0.0
 
         # Keep cursor still between the 1st click release and the 2nd pinch (Option A)
         if (
-            self._last_left_click_time > 0.0
+            config.ENABLE_LEFT_CLICK
+            and config.ENABLE_DOUBLE_CLICK
+            and not in_scroll_lockout
+            and self._last_left_click_time > 0.0
             and (now - self._last_left_click_time) <= config.DOUBLE_CLICK_WINDOW
         ):
             result.allow_cursor_move = False
@@ -287,25 +397,28 @@ class GestureDetector:
             return _with_pinch_info(result)
 
         # --- 4. Right Pinch (Thumb + Middle): Right Click ---
-        if not self._right_pinching:
-            if (
-                right_ratio < config.RIGHT_PINCH_START_RATIO
-                and (now - self._last_right_click_time) >= config.RIGHT_CLICK_COOLDOWN
-            ):
-                self._right_pinching = True
-                self._right_pinch_start_time = now
-                result.right_click = True
-                self._last_right_click_time = now
-                self._set_flash("Right Click", now)
-        else:
-            if right_ratio > config.RIGHT_PINCH_RELEASE_RATIO:
-                self._right_pinching = False
+        if config.ENABLE_RIGHT_CLICK and not in_scroll_lockout:
+            if not self._right_pinching:
+                if (
+                    right_ratio < config.RIGHT_PINCH_START_RATIO
+                    and (now - self._last_right_click_time) >= config.RIGHT_CLICK_COOLDOWN
+                ):
+                    self._right_pinching = True
+                    self._right_pinch_start_time = now
+                    result.right_click = True
+                    self._last_right_click_time = now
+                    self._set_flash("Right Click", now)
+            else:
+                if right_ratio > config.RIGHT_PINCH_RELEASE_RATIO:
+                    self._right_pinching = False
 
-        if self._right_pinching:
-            if (now - self._right_pinch_start_time) < config.PINCH_FREEZE_TIME:
-                result.allow_cursor_move = False
-            result.label = self._flash_label if now < self._flash_until else "Right Pinch"
-            return _with_pinch_info(result)
+            if self._right_pinching:
+                if (now - self._right_pinch_start_time) < config.PINCH_FREEZE_TIME:
+                    result.allow_cursor_move = False
+                result.label = self._flash_label if now < self._flash_until else "Right Pinch"
+                return _with_pinch_info(result)
+        else:
+            self._right_pinching = False
 
         if now < self._flash_until and self._flash_label:
             result.label = self._flash_label

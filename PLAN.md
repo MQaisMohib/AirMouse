@@ -17,3 +17,4 @@
 - [x] **Phase 3**: `gesture_detector.py` (hand-size normalization, left click, right click, double-click Option A, drag-and-drop, safety release on hand loss/pause/exit).
 - [x] **Phase 4**: 2-finger scroll, 1-second open-palm pause/resume toggle with HUD progress bar.
 - [x] **Phase 5**: Final tuning and `README.md` (setup, gesture guide, troubleshooting).
+- [x] **Phase 6 (AirMouse v2.0 Upgrade)**: Scroll-pinch lockout (`0.40s`), adaptive One Euro cursor smoothing, low-light detection + CLAHE enhancement, HUD latency readout, fist-to-drag with freeze & ownership, `HAND_PREFERENCE` filtering (`Right`/`Left`/`Any`), per-gesture enable/disable toggles, and `test_phase6.py`.

@@ -9,6 +9,7 @@ safety margins, and Windows DPI awareness.
 import ctypes
 import math
 import sys
+import time
 from typing import Optional
 
 import pyautogui
@@ -29,6 +30,63 @@ def enable_windows_dpi_awareness() -> None:
             pass
 
 
+class OneEuroFilter:
+    """Adaptive low-pass filter: smooths strongly when slow, low lag when fast."""
+
+    def __init__(
+        self,
+        min_cutoff: float = 1.0,
+        beta: float = 0.007,
+        d_cutoff: float = 1.0,
+    ) -> None:
+        self.min_cutoff = min_cutoff
+        self.beta = beta
+        self.d_cutoff = d_cutoff
+        self._x_prev: Optional[float] = None
+        self._dx_prev: float = 0.0
+        self._t_prev: Optional[float] = None
+
+    def reset(self) -> None:
+        """Reset filter history so the next sample starts fresh."""
+        self._x_prev = None
+        self._dx_prev = 0.0
+        self._t_prev = None
+
+    @staticmethod
+    def _smoothing_factor(t_e: float, cutoff: float) -> float:
+        r = 2.0 * math.pi * cutoff * t_e
+        return r / (r + 1.0)
+
+    @staticmethod
+    def _exponential_smoothing(alpha: float, x: float, x_prev: float) -> float:
+        return alpha * x + (1.0 - alpha) * x_prev
+
+    def filter(self, x: float, t: float) -> float:
+        """Filter sample `x` at timestamp `t` (seconds)."""
+        if self._x_prev is None or self._t_prev is None:
+            self._x_prev = x
+            self._dx_prev = 0.0
+            self._t_prev = t
+            return x
+
+        t_e = t - self._t_prev
+        if t_e <= 1e-6:
+            return self._x_prev
+
+        a_d = self._smoothing_factor(t_e, self.d_cutoff)
+        dx = (x - self._x_prev) / t_e
+        dx_hat = self._exponential_smoothing(a_d, dx, self._dx_prev)
+
+        cutoff = self.min_cutoff + self.beta * abs(dx_hat)
+        a = self._smoothing_factor(t_e, cutoff)
+        x_hat = self._exponential_smoothing(a, x, self._x_prev)
+
+        self._x_prev = x_hat
+        self._dx_prev = dx_hat
+        self._t_prev = t
+        return x_hat
+
+
 class MouseController:
     """Maps hand coordinates to smooth, edge-safe Windows cursor movement."""
 
@@ -38,14 +96,26 @@ class MouseController:
         pyautogui.FAILSAFE = True
 
         self.screen_width, self.screen_height = pyautogui.size()
-        self._smooth_x: Optional[float] = None
-        self._smooth_y: Optional[float] = None
+        self._filter_x = OneEuroFilter(
+            min_cutoff=config.ONE_EURO_MIN_CUTOFF,
+            beta=config.ONE_EURO_BETA,
+            d_cutoff=config.ONE_EURO_D_CUTOFF,
+        )
+        self._filter_y = OneEuroFilter(
+            min_cutoff=config.ONE_EURO_MIN_CUTOFF,
+            beta=config.ONE_EURO_BETA,
+            d_cutoff=config.ONE_EURO_D_CUTOFF,
+        )
+        self._last_x: Optional[float] = None
+        self._last_y: Optional[float] = None
         self.is_dragging = False
 
     def reset_smoothing(self) -> None:
-        """Clear EMA history when hand is lost or paused."""
-        self._smooth_x = None
-        self._smooth_y = None
+        """Clear One Euro filter history when hand is lost or paused."""
+        self._filter_x.reset()
+        self._filter_y.reset()
+        self._last_x = None
+        self._last_y = None
 
     def release_all(self) -> None:
         """Safely release any held mouse button."""
@@ -102,27 +172,34 @@ class MouseController:
         target_y = min_y + rel_y * (max_y - min_y)
         return target_x, target_y
 
-    def move_cursor(self, norm_x: float, norm_y: float) -> None:
+    def move_cursor(
+        self,
+        norm_x: float,
+        norm_y: float,
+        timestamp: Optional[float] = None,
+    ) -> None:
         """Smoothly move the cursor toward the mapped index fingertip position."""
+        now = time.perf_counter() if timestamp is None else timestamp
         target_x, target_y = self._map_to_screen(norm_x, norm_y)
 
-        if self._smooth_x is None or self._smooth_y is None:
-            self._smooth_x = target_x
-            self._smooth_y = target_y
-            pyautogui.moveTo(int(round(target_x)), int(round(target_y)), _pause=False)
+        if self._last_x is None or self._last_y is None:
+            fx = self._filter_x.filter(target_x, now)
+            fy = self._filter_y.filter(target_y, now)
+            self._last_x = fx
+            self._last_y = fy
+            pyautogui.moveTo(int(round(fx)), int(round(fy)), _pause=False)
             return
 
-        dx = target_x - self._smooth_x
-        dy = target_y - self._smooth_y
-        if math.hypot(dx, dy) < config.CURSOR_DEADZONE_PX:
+        if math.hypot(target_x - self._last_x, target_y - self._last_y) < config.CURSOR_DEADZONE_PX:
             return
 
-        alpha = config.SMOOTHING_ALPHA
-        self._smooth_x += alpha * dx
-        self._smooth_y += alpha * dy
+        fx = self._filter_x.filter(target_x, now)
+        fy = self._filter_y.filter(target_y, now)
+        self._last_x = fx
+        self._last_y = fy
 
         pyautogui.moveTo(
-            int(round(self._smooth_x)),
-            int(round(self._smooth_y)),
+            int(round(fx)),
+            int(round(fy)),
             _pause=False,
         )

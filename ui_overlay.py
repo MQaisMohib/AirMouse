@@ -22,6 +22,8 @@ def draw_hud(
     is_left_pinching: bool = False,
     left_click_flash: bool = False,
     pinch_points: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None,
+    is_low_light: bool = False,
+    latency_ms: Optional[float] = None,
 ) -> None:
     """Draw the tracking region box and status HUD on the camera frame."""
     height, width = frame_bgr.shape[:2]
@@ -145,6 +147,43 @@ def draw_hud(
             (width - 196, 83),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.75,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    if config.SHOW_LATENCY and latency_ms is not None:
+        lat_text = f"LAT: {latency_ms:.0f} ms"
+        cv2.putText(
+            frame_bgr,
+            lat_text,
+            (14, 102),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (20, 20, 20),
+            4,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            frame_bgr,
+            lat_text,
+            (14, 102),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (200, 230, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    if is_low_light:
+        cv2.rectangle(frame_bgr, (14, 114), (168, 146), (0, 60, 180), -1)
+        cv2.rectangle(frame_bgr, (14, 114), (168, 146), (0, 165, 255), 2)
+        cv2.putText(
+            frame_bgr,
+            "LOW LIGHT",
+            (24, 137),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
             (255, 255, 255),
             2,
             cv2.LINE_AA,

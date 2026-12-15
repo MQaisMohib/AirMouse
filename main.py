@@ -6,6 +6,7 @@ displays the mirrored preview with HUD, and supports both local
 window keys and global Windows hotkeys for pause and quit.
 """
 
+from collections import deque
 import ctypes
 import sys
 import time
@@ -98,6 +99,7 @@ def main() -> None:
     prev_time = time.perf_counter()
     fps = 0.0
     start_time = prev_time
+    latency_samples: deque[float] = deque(maxlen=30)
 
     if config.SHOW_PREVIEW:
         cam_w = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or config.FRAME_WIDTH
@@ -108,7 +110,7 @@ def main() -> None:
         cv2.resizeWindow(config.WINDOW_NAME, preview_w, preview_h)
         cv2.moveWindow(config.WINDOW_NAME, max(0, mouse.screen_width - preview_w - 20), 20)
 
-    print("AirMouse Phase 4 started.")
+    print("AirMouse v2.0 (Phase 6) started.")
     print("Controls: Ctrl+Alt+P (or P) to pause/resume | Ctrl+Alt+Q (or Q/Esc) to quit.")
     print("Emergency stop: Move physical mouse to any screen corner (PyAutoGUI FAILSAFE).")
 
@@ -118,6 +120,8 @@ def main() -> None:
             if not ok or frame is None:
                 print("\n[AirMouse Error] Lost connection to webcam (failed to read frame).")
                 break
+
+            capture_time = time.perf_counter()
 
             if config.MIRROR_FRAME:
                 frame = cv2.flip(frame, 1)
@@ -171,7 +175,7 @@ def main() -> None:
                         mouse.scroll(action.scroll_amount)
                     if action.allow_cursor_move:
                         index_tip = landmarks[8]
-                        mouse.move_cursor(index_tip[0], index_tip[1])
+                        mouse.move_cursor(index_tip[0], index_tip[1], timestamp=now)
 
                 gesture_label = action.label
             else:
@@ -179,6 +183,9 @@ def main() -> None:
                 mouse.reset_smoothing()
                 mouse.release_all()
                 gesture_label = "No Hand"
+
+            latency_samples.append((time.perf_counter() - capture_time) * 1000.0)
+            avg_latency_ms = sum(latency_samples) / len(latency_samples)
 
             draw_hud(
                 frame,
@@ -190,6 +197,8 @@ def main() -> None:
                 is_left_pinching=is_left_pinching,
                 left_click_flash=left_click_flash,
                 pinch_points=pinch_points,
+                is_low_light=tracker.last_is_low_light,
+                latency_ms=avg_latency_ms,
             )
 
             if config.SHOW_PREVIEW:
