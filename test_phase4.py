@@ -64,30 +64,26 @@ class TestLeftClick(unittest.TestCase):
         self.assertIsNotNone(r0.left_ratio)
         self.assertFalse(r0.is_left_pinching)
 
-        # Quick pinch (3 frames to pass 3-frame median + One Euro ratio filter)
-        detector.update(pinched, now=1.02)
-        detector.update(pinched, now=1.04)
-        r1 = detector.update(pinched, now=1.06)
+        # Quick pinch fires on pinch START confirmation and flashes 0.5s LEFT CLICK
+        r1 = detector.update(pinched, now=1.02)
         self.assertTrue(r1.is_left_pinching)
-        self.assertFalse(r1.left_click)
+        self.assertTrue(r1.left_click)
+        self.assertTrue(r1.left_click_flash)
+        self.assertEqual(r1.label, "LEFT CLICK")
 
-        # Quick release triggers click and 0.5s LEFT CLICK flash
-        r2_a = detector.update(open_hand, now=1.08)
-        r2_b = detector.update(open_hand, now=1.10)
-        r2_c = detector.update(open_hand, now=1.12)
-        clicked = next((r for r in (r2_a, r2_b, r2_c) if r.left_click), None)
-        self.assertIsNotNone(clicked)
-        self.assertFalse(clicked.is_left_pinching)
-        self.assertTrue(clicked.left_click_flash)
-        self.assertEqual(clicked.label, "LEFT CLICK")
+        # Release ends press state without firing a second click
+        detector.update(open_hand, now=1.06)
+        r2 = detector.update(open_hand, now=1.09)
+        self.assertFalse(r2.is_left_pinching)
+        self.assertFalse(r2.left_click)
 
-        # Still flashing at 0.49s after click
-        r3 = detector.update(open_hand, now=1.57)
+        # Still flashing at 0.49s after click (1.02 + 0.49 = 1.51)
+        r3 = detector.update(open_hand, now=1.51)
         self.assertTrue(r3.left_click_flash)
         self.assertEqual(r3.label, "LEFT CLICK")
 
-        # Flash ends after 0.50s
-        r4 = detector.update(open_hand, now=1.63)
+        # Flash ends after 0.50s (1.02 + 0.51 = 1.53)
+        r4 = detector.update(open_hand, now=1.53)
         self.assertFalse(r4.left_click_flash)
 
     def test_bounce_after_click_does_not_double_fire(self):
@@ -99,25 +95,25 @@ class TestLeftClick(unittest.TestCase):
             index_pip_xy=(0.50, 0.38),
         )
 
-        detector.update(pinched, now=1.00)
-        detector.update(pinched, now=1.02)
-        detector.update(open_hand, now=1.04)
-        r_click = detector.update(open_hand, now=1.06)
+        r_click = detector.update(pinched, now=1.00)
         self.assertTrue(r_click.left_click)
+        detector.update(open_hand, now=1.03)
+        detector.update(open_hand, now=1.06)
 
         # Bounce within LEFT_CLICK_COOLDOWN should be ignored
         r_bounce_pinch = detector.update(pinched, now=1.10)
         self.assertFalse(r_bounce_pinch.is_left_pinching)
-        r_bounce_rel = detector.update(open_hand, now=1.14)
-        self.assertFalse(r_bounce_rel.left_click)
+        self.assertFalse(r_bounce_pinch.left_click)
+        detector.update(open_hand, now=1.14)
+        detector.update(open_hand, now=1.18)
 
         # Intentional second pinch after cooldown within DOUBLE_CLICK_WINDOW works
-        detector.update(pinched, now=1.25)
-        r_second_pinch = detector.update(pinched, now=1.28)
+        r_second_pinch = detector.update(pinched, now=1.25)
         self.assertTrue(r_second_pinch.is_left_pinching)
-        detector.update(open_hand, now=1.31)
-        r_second_rel = detector.update(open_hand, now=1.34)
-        self.assertTrue(r_second_rel.left_click)
+        self.assertTrue(r_second_pinch.left_click)
+        detector.update(open_hand, now=1.28)
+        r_second_rel = detector.update(open_hand, now=1.31)
+        self.assertFalse(r_second_rel.left_click)
 
 
 class TestContinuousScroll(unittest.TestCase):

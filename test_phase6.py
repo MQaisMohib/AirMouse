@@ -71,13 +71,12 @@ class TestScrollClickLockout(unittest.TestCase):
         self.assertFalse(r3.is_left_pinching)
         self.assertFalse(r3.start_drag)
 
-        # After SCROLL_CLICK_LOCKOUT (1.00 + 0.40 = 1.40), pinch works again
-        detector.update(pinched, now=1.44)
-        r4 = detector.update(pinched, now=1.47)
+        # After SCROLL_CLICK_LOCKOUT (1.00 + 0.40 = 1.40), pinch works again on pinch start
+        r4 = detector.update(pinched, now=1.44)
         self.assertTrue(r4.is_left_pinching)
-        detector.update(open_hand, now=1.50)
-        r5 = detector.update(open_hand, now=1.53)
-        self.assertTrue(r5.left_click)
+        self.assertTrue(r4.left_click)
+        r5 = detector.update(open_hand, now=1.50)
+        self.assertFalse(r5.left_click)
 
 
 class TestOneEuroFilter(unittest.TestCase):
@@ -311,6 +310,101 @@ class TestGestureToggles(unittest.TestCase):
             r_pinch = detector.update(open_hand, now=4.05)
             self.assertFalse(r_pinch.left_click)
             self.assertTrue(r_pinch.allow_cursor_move)
+
+
+class TestLeftClickReliability(unittest.TestCase):
+    def test_one_frame_quick_pinch_registers(self):
+        detector = GestureDetector()
+        open_hand = make_landmarks()
+        pinched = make_landmarks(
+            thumb_xy=(0.50, 0.42),
+            index_tip_xy=(0.52, 0.42),
+            index_pip_xy=(0.50, 0.38),
+        )
+        detector.update(open_hand, now=1.00)
+        r_pinch = detector.update(pinched, now=1.03)
+        self.assertTrue(r_pinch.left_click)
+        self.assertTrue(r_pinch.is_left_pinching)
+        r_rel = detector.update(open_hand, now=1.06)
+        self.assertFalse(r_rel.left_click)
+        self.assertFalse(r_rel.is_left_pinching)
+
+    def test_noisy_pinch_does_not_double_fire(self):
+        detector = GestureDetector()
+        open_hand = make_landmarks()
+        pinched = make_landmarks(
+            thumb_xy=(0.50, 0.42),
+            index_tip_xy=(0.52, 0.42),
+            index_pip_xy=(0.50, 0.38),
+        )
+        # Jitter inside hysteresis band (ratio ~0.47, between 0.40 and 0.52)
+        hysteresis_jitter = make_landmarks(
+            thumb_xy=(0.40, 0.42),
+            index_tip_xy=(0.52, 0.42),
+            index_pip_xy=(0.50, 0.38),
+        )
+        detector.update(open_hand, now=1.00)
+        clicks = 0
+        for t, lm in [
+            (1.03, pinched),
+            (1.06, hysteresis_jitter),
+            (1.09, pinched),
+            (1.12, hysteresis_jitter),
+            (1.15, open_hand),
+            (1.18, open_hand),
+        ]:
+            if detector.update(lm, now=t).left_click:
+                clicks += 1
+        self.assertEqual(clicks, 1)
+
+    def test_pinch_with_one_frame_dropout_tolerated(self):
+        detector = GestureDetector()
+        open_hand = make_landmarks()
+        pinched = make_landmarks(
+            thumb_xy=(0.50, 0.42),
+            index_tip_xy=(0.52, 0.42),
+            index_pip_xy=(0.50, 0.38),
+        )
+        detector.update(open_hand, now=1.00)
+        r1 = detector.update(pinched, now=1.03)
+        self.assertTrue(r1.left_click)
+        self.assertTrue(r1.is_left_pinching)
+
+        # 1-frame hand dropout inside grace keeps pinch active without double-firing
+        r_drop = detector.update(None, now=1.06)
+        self.assertEqual(r_drop.label, "Dropout Grace")
+        self.assertTrue(r_drop.is_left_pinching)
+        self.assertFalse(r_drop.left_click)
+
+        # Hand returns still pinched -> no extra click
+        r_back = detector.update(pinched, now=1.09)
+        self.assertTrue(r_back.is_left_pinching)
+        self.assertFalse(r_back.left_click)
+
+    def test_double_click_option_a(self):
+        detector = GestureDetector()
+        open_hand = make_landmarks()
+        pinched = make_landmarks(
+            thumb_xy=(0.50, 0.42),
+            index_tip_xy=(0.52, 0.42),
+            index_pip_xy=(0.50, 0.38),
+        )
+        detector.update(open_hand, now=1.00)
+        r1 = detector.update(pinched, now=1.03)
+        self.assertTrue(r1.left_click)
+        self.assertEqual(r1.label, "LEFT CLICK")
+
+        detector.update(open_hand, now=1.06)
+        detector.update(open_hand, now=1.09)
+
+        # Second pinch within DOUBLE_CLICK_WINDOW fires exactly one more click
+        r2 = detector.update(pinched, now=1.25)
+        self.assertTrue(r2.left_click)
+        self.assertEqual(r2.label, "Double Click")
+
+        detector.update(open_hand, now=1.28)
+        r3 = detector.update(open_hand, now=1.31)
+        self.assertFalse(r3.left_click)
 
 
 if __name__ == "__main__":
