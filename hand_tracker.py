@@ -6,7 +6,9 @@ Wraps MediaPipe's Tasks API (HandLandmarker in VIDEO mode) to detect
 """
 
 from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple
+import threading
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import mediapipe as mp
@@ -128,6 +130,173 @@ def select_preferred_hand(
     return _to_tuples(hand_landmarks_list[best_idx])
 
 
+def _real_hand_label(mp_label: Optional[str], mirror_frame: bool) -> Optional[str]:
+    """
+    Convert a MediaPipe handedness label to the user's real-world hand.
+
+    Because AirMouse mirrors the frame horizontally when `mirror_frame` is True,
+    MediaPipe sees the user's real Right hand as "Left" and real Left hand as "Right".
+    """
+    if mp_label not in ("Left", "Right"):
+        return None
+    if mirror_frame:
+        return "Right" if mp_label == "Left" else "Left"
+    return mp_label
+
+
+def assign_hand_roles(
+    hand_landmarks_list: Sequence[Any],
+    handedness_list: Optional[Sequence[Any]] = None,
+    two_hand_mode: bool = config.TWO_HAND_MODE,
+    primary_hand: str = config.PRIMARY_HAND,
+    swap_hands: bool = config.SWAP_HANDS,
+    hand_preference: str = config.HAND_PREFERENCE,
+    mirror_frame: bool = config.MIRROR_FRAME,
+) -> Dict[str, List[Landmark]]:
+    """
+    Assign detected hands to 'primary' and 'secondary' roles by real-world handedness.
+
+    - In two-hand mode:
+      - If only 1 hand is visible, it takes the 'primary' role.
+      - If 2 hands are visible, roles are bound to real-world Left/Right labels.
+    - In single-hand mode: uses `hand_preference` via `select_preferred_hand`.
+    """
+    if not hand_landmarks_list:
+        return {}
+
+    def _to_tuples(hand) -> List[Landmark]:
+        return [
+            (lm.x, lm.y, lm.z) if hasattr(lm, "x") else tuple(lm)
+            for lm in hand
+        ]
+
+    if not two_hand_mode:
+        single = select_preferred_hand(
+            hand_landmarks_list,
+            handedness_list,
+            preference=hand_preference,
+            mirror_frame=mirror_frame,
+        )
+        return {"primary": single} if single is not None else {}
+
+    if len(hand_landmarks_list) == 1:
+        return {"primary": _to_tuples(hand_landmarks_list[0])}
+
+    effective_primary = primary_hand
+    if swap_hands and primary_hand in ("Left", "Right"):
+        effective_primary = "Left" if primary_hand == "Right" else "Right"
+    effective_secondary = "Left" if effective_primary == "Right" else "Right"
+
+    best_primary_idx = -1
+    best_primary_score = -1.0
+    best_secondary_idx = -1
+    best_secondary_score = -1.0
+
+    if handedness_list:
+        for idx, cats in enumerate(handedness_list):
+            if idx >= len(hand_landmarks_list) or not cats:
+                continue
+            cat = cats[0]
+            real_label = _real_hand_label(getattr(cat, "category_name", None), mirror_frame)
+            score = getattr(cat, "score", 0.0)
+            if real_label == effective_primary and score > best_primary_score:
+                best_primary_score = score
+                best_primary_idx = idx
+            elif real_label == effective_secondary and score > best_secondary_score:
+                best_secondary_score = score
+                best_secondary_idx = idx
+
+    roles: Dict[str, List[Landmark]] = {}
+    if best_primary_idx >= 0:
+        roles["primary"] = _to_tuples(hand_landmarks_list[best_primary_idx])
+    if best_secondary_idx >= 0 and best_secondary_idx != best_primary_idx:
+        roles["secondary"] = _to_tuples(hand_landmarks_list[best_secondary_idx])
+
+    # Fallback if MediaPipe handedness was missing or both hands got the same label
+    if not roles:
+        roles["primary"] = _to_tuples(hand_landmarks_list[0])
+    return roles
+
+
+class ThreadedCamera:
+    """Background webcam reader that always keeps only the newest frame."""
+
+    def __init__(self, index: int = config.CAMERA_INDEX) -> None:
+        cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(index)
+
+        if not cap.isOpened():
+            raise RuntimeError(
+                f"Could not open webcam at index {index}. "
+                "Check that your camera is connected and not in use by another app "
+                "(such as Zoom, Teams, or the Windows Camera app)."
+            )
+
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if config.CAMERA_USE_MJPG:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)
+        cap.set(cv2.CAP_PROP_FPS, config.CAMERA_FPS)
+
+        self._cap = cap
+        self._lock = threading.Lock()
+        self._latest_frame = None
+        self._latest_ok = True
+        self._latest_seq = 0
+        self._last_read_seq = 0
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(
+            target=self._reader_loop,
+            name="AirMouseCameraThread",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _reader_loop(self) -> None:
+        while not self._stop_event.is_set():
+            ok, frame = self._cap.read()
+            with self._lock:
+                self._latest_ok = ok
+                if ok and frame is not None:
+                    self._latest_frame = frame
+                    self._latest_seq += 1
+            if not ok:
+                time.sleep(0.01)
+
+    def get(self, prop_id: int) -> float:
+        return self._cap.get(prop_id)
+
+    def read(self, timeout: float = 0.5) -> Tuple[bool, Optional[np.ndarray]]:
+        """Return the latest captured frame (waits briefly if none arrived yet)."""
+        deadline = time.perf_counter() + timeout
+        while not self._stop_event.is_set():
+            with self._lock:
+                if self._latest_frame is not None and self._latest_seq != self._last_read_seq:
+                    self._last_read_seq = self._latest_seq
+                    return True, self._latest_frame.copy()
+                if not self._latest_ok:
+                    return False, None
+            if time.perf_counter() >= deadline:
+                with self._lock:
+                    if self._latest_frame is not None:
+                        return True, self._latest_frame.copy()
+                    return False, None
+            time.sleep(0.001)
+        return False, None
+
+    def release(self) -> None:
+        """Stop the reader thread and release the webcam."""
+        self._stop_event.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
+
+
 class HandTracker:
     """Detects a single hand and its 21 landmarks using MediaPipe HandLandmarker."""
 
@@ -139,11 +308,12 @@ class HandTracker:
                 "Please download 'hand_landmarker.task' into the 'models/' folder."
             )
 
-        num_hands = (
-            max(config.MAX_NUM_HANDS, 2)
-            if config.HAND_PREFERENCE != "Any"
-            else config.MAX_NUM_HANDS
-        )
+        if config.TWO_HAND_MODE:
+            num_hands = 2
+        elif config.HAND_PREFERENCE != "Any":
+            num_hands = max(config.MAX_NUM_HANDS, 2)
+        else:
+            num_hands = config.MAX_NUM_HANDS
 
         base_options = mp_python.BaseOptions(model_asset_path=str(resolved_path))
         options = vision.HandLandmarkerOptions(
@@ -159,12 +329,9 @@ class HandTracker:
         self.last_brightness: float = 255.0
         self.last_is_low_light: bool = False
 
-    def detect(self, frame_bgr, timestamp_ms: int) -> Optional[List[Landmark]]:
+    def detect_hands(self, frame_bgr, timestamp_ms: int) -> Dict[str, List[Landmark]]:
         """
-        Run hand landmark detection on a BGR frame.
-
-        Returns a list of 21 (x, y, z) normalized landmarks for the preferred
-        hand, or None if no matching hand is detected.
+        Detect hands and return a dict of {'primary': ..., 'secondary': ...}.
         """
         # MediaPipe VIDEO mode requires strictly increasing timestamps
         if timestamp_ms <= self._last_timestamp_ms:
@@ -179,15 +346,28 @@ class HandTracker:
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
         result = self._landmarker.detect_for_video(mp_image, timestamp_ms)
 
-        return select_preferred_hand(
+        return assign_hand_roles(
             result.hand_landmarks,
             getattr(result, "handedness", None),
-            preference=config.HAND_PREFERENCE,
+            two_hand_mode=config.TWO_HAND_MODE,
+            primary_hand=config.PRIMARY_HAND,
+            swap_hands=config.SWAP_HANDS,
+            hand_preference=config.HAND_PREFERENCE,
             mirror_frame=config.MIRROR_FRAME,
         )
 
+    def detect(self, frame_bgr, timestamp_ms: int) -> Optional[List[Landmark]]:
+        """Single-hand convenience wrapper returning the primary hand landmarks."""
+        roles = self.detect_hands(frame_bgr, timestamp_ms)
+        return roles.get("primary")
+
     @staticmethod
-    def draw_landmarks(frame_bgr, landmarks: Optional[List[Landmark]]) -> None:
+    def draw_landmarks(
+        frame_bgr,
+        landmarks: Optional[List[Landmark]],
+        landmark_color: Tuple[int, int, int] = config.LANDMARK_COLOR,
+        connection_color: Tuple[int, int, int] = config.CONNECTION_COLOR,
+    ) -> None:
         """Draw the 21 hand landmarks and skeleton connections onto the frame."""
         if not landmarks:
             return
@@ -203,7 +383,7 @@ class HandTracker:
                 frame_bgr,
                 points[start_idx],
                 points[end_idx],
-                config.CONNECTION_COLOR,
+                connection_color,
                 2,
                 cv2.LINE_AA,
             )
@@ -215,7 +395,7 @@ class HandTracker:
                 frame_bgr,
                 (px, py),
                 radius,
-                config.LANDMARK_COLOR,
+                landmark_color,
                 -1,
                 cv2.LINE_AA,
             )

@@ -72,9 +72,11 @@ class TestScrollClickLockout(unittest.TestCase):
         self.assertFalse(r3.start_drag)
 
         # After SCROLL_CLICK_LOCKOUT (1.00 + 0.40 = 1.40), pinch works again
-        r4 = detector.update(pinched, now=1.45)
+        detector.update(pinched, now=1.44)
+        r4 = detector.update(pinched, now=1.47)
         self.assertTrue(r4.is_left_pinching)
-        r5 = detector.update(open_hand, now=1.50)
+        detector.update(open_hand, now=1.50)
+        r5 = detector.update(open_hand, now=1.53)
         self.assertTrue(r5.left_click)
 
 
@@ -134,7 +136,8 @@ class TestFistDrag(unittest.TestCase):
         self.assertEqual(r3.label, "Fist Drag")
 
         # Opening hand drops cleanly without triggering click or pause
-        r4 = detector.update(open_hand, now=1.40)
+        detector.update(open_hand, now=1.38)
+        r4 = detector.update(open_hand, now=1.41)
         self.assertTrue(r4.end_drag)
         self.assertEqual(r4.label, "Drop")
         self.assertFalse(r4.left_click)
@@ -159,8 +162,7 @@ class TestFistDrag(unittest.TestCase):
     def test_mouse_release_on_hand_loss_and_pause_during_fist_drag(self):
         detector = GestureDetector()
         with patch("mouse_controller.pyautogui.size", return_value=(1920, 1080)), \
-             patch("mouse_controller.pyautogui.mouseDown") as mock_down, \
-             patch("mouse_controller.pyautogui.mouseUp") as mock_up:
+             patch("mouse_controller._send_mouse_event") as mock_send:
             mouse = MouseController()
             fist = make_fist_landmarks()
 
@@ -169,13 +171,13 @@ class TestFistDrag(unittest.TestCase):
             self.assertTrue(res.start_drag)
             mouse.start_drag()
             self.assertTrue(mouse.is_dragging)
-            mock_down.assert_called_once()
+            self.assertEqual(mock_send.call_count, 1)
 
             # Simulate hand loss
             detector.reset()
             mouse.release_all()
             self.assertFalse(mouse.is_dragging)
-            mock_up.assert_called_once()
+            self.assertEqual(mock_send.call_count, 2)
 
             # Re-grab, then simulate pause
             detector.update(fist, now=2.00)
@@ -188,7 +190,7 @@ class TestFistDrag(unittest.TestCase):
             self.assertEqual(r_paused.label, "Paused")
             mouse.release_all()
             self.assertFalse(mouse.is_dragging)
-            self.assertEqual(mock_up.call_count, 2)
+            self.assertEqual(mock_send.call_count, 4)
 
 
 class TestLowLightAndOverlay(unittest.TestCase):

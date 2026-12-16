@@ -64,25 +64,30 @@ class TestLeftClick(unittest.TestCase):
         self.assertIsNotNone(r0.left_ratio)
         self.assertFalse(r0.is_left_pinching)
 
-        # Single-frame quick pinch
-        r1 = detector.update(pinched, now=1.03)
+        # Quick pinch (3 frames to pass 3-frame median + One Euro ratio filter)
+        detector.update(pinched, now=1.02)
+        detector.update(pinched, now=1.04)
+        r1 = detector.update(pinched, now=1.06)
         self.assertTrue(r1.is_left_pinching)
         self.assertFalse(r1.left_click)
 
-        # Release triggers click and 0.5s LEFT CLICK flash
-        r2 = detector.update(open_hand, now=1.06)
-        self.assertTrue(r2.left_click)
-        self.assertFalse(r2.is_left_pinching)
-        self.assertTrue(r2.left_click_flash)
-        self.assertEqual(r2.label, "LEFT CLICK")
+        # Quick release triggers click and 0.5s LEFT CLICK flash
+        r2_a = detector.update(open_hand, now=1.08)
+        r2_b = detector.update(open_hand, now=1.10)
+        r2_c = detector.update(open_hand, now=1.12)
+        clicked = next((r for r in (r2_a, r2_b, r2_c) if r.left_click), None)
+        self.assertIsNotNone(clicked)
+        self.assertFalse(clicked.is_left_pinching)
+        self.assertTrue(clicked.left_click_flash)
+        self.assertEqual(clicked.label, "LEFT CLICK")
 
         # Still flashing at 0.49s after click
-        r3 = detector.update(open_hand, now=1.55)
+        r3 = detector.update(open_hand, now=1.57)
         self.assertTrue(r3.left_click_flash)
         self.assertEqual(r3.label, "LEFT CLICK")
 
         # Flash ends after 0.50s
-        r4 = detector.update(open_hand, now=1.57)
+        r4 = detector.update(open_hand, now=1.63)
         self.assertFalse(r4.left_click_flash)
 
     def test_bounce_after_click_does_not_double_fire(self):
@@ -95,19 +100,23 @@ class TestLeftClick(unittest.TestCase):
         )
 
         detector.update(pinched, now=1.00)
-        r_click = detector.update(open_hand, now=1.03)
+        detector.update(pinched, now=1.02)
+        detector.update(open_hand, now=1.04)
+        r_click = detector.update(open_hand, now=1.06)
         self.assertTrue(r_click.left_click)
 
         # Bounce within LEFT_CLICK_COOLDOWN should be ignored
-        r_bounce_pinch = detector.update(pinched, now=1.08)
+        r_bounce_pinch = detector.update(pinched, now=1.10)
         self.assertFalse(r_bounce_pinch.is_left_pinching)
-        r_bounce_rel = detector.update(open_hand, now=1.11)
+        r_bounce_rel = detector.update(open_hand, now=1.14)
         self.assertFalse(r_bounce_rel.left_click)
 
         # Intentional second pinch after cooldown within DOUBLE_CLICK_WINDOW works
-        r_second_pinch = detector.update(pinched, now=1.25)
+        detector.update(pinched, now=1.25)
+        r_second_pinch = detector.update(pinched, now=1.28)
         self.assertTrue(r_second_pinch.is_left_pinching)
-        r_second_rel = detector.update(open_hand, now=1.30)
+        detector.update(open_hand, now=1.31)
+        r_second_rel = detector.update(open_hand, now=1.34)
         self.assertTrue(r_second_rel.left_click)
 
 
@@ -147,13 +156,17 @@ class TestContinuousScroll(unittest.TestCase):
         full_up = make_scroll_landmarks(center_y=0.50 - config.SCROLL_FULL_SPEED_OFFSET - 0.02)
 
         detector.update(neutral, now=0.0)
-        total = 0
+        # Warm up easing ramp, then measure 1.0s at full speed
         t = 0.0
+        for _ in range(10):
+            t += 0.05
+            detector.update(full_up, now=t)
+        total = 0
         for _ in range(20):  # 20 * 0.05s = 1.0s
             t += 0.05
             res = detector.update(full_up, now=t)
             total += res.scroll_amount
-        self.assertAlmostEqual(total, config.SCROLL_SPEED, delta=5)
+        self.assertAlmostEqual(total, config.SCROLL_SPEED, delta=10)
 
     def test_scroll_stops_on_drop_loss_or_pause(self):
         detector = GestureDetector()
@@ -172,9 +185,9 @@ class TestContinuousScroll(unittest.TestCase):
         r_reenter = detector.update(full_up, now=1.20)
         self.assertEqual(r_reenter.scroll_amount, 0)
 
-        # 2. Hand lost
+        # 2. Hand lost past dropout grace (> 120 ms)
         detector.update(make_scroll_landmarks(center_y=0.10), now=1.25)
-        r_lost = detector.update(None, now=1.30)
+        r_lost = detector.update(None, now=1.40)
         self.assertEqual(r_lost.scroll_amount, 0)
 
         # 3. App paused

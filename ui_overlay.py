@@ -24,6 +24,12 @@ def draw_hud(
     pinch_points: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None,
     is_low_light: bool = False,
     latency_ms: Optional[float] = None,
+    cursor_hz: Optional[float] = None,
+    secondary_label: str = "",
+    secondary_ratio: Optional[float] = None,
+    secondary_pinching: bool = False,
+    primary_anchor: Optional[Tuple[float, float]] = None,
+    secondary_anchor: Optional[Tuple[float, float]] = None,
 ) -> None:
     """Draw the tracking region box and status HUD on the camera frame."""
     height, width = frame_bgr.shape[:2]
@@ -153,7 +159,8 @@ def draw_hud(
         )
 
     if config.SHOW_LATENCY and latency_ms is not None:
-        lat_text = f"LAT: {latency_ms:.0f} ms"
+        hz_part = f" | CUR: {cursor_hz:.0f} Hz" if cursor_hz and cursor_hz > 0 else ""
+        lat_text = f"LAT: {latency_ms:.0f} ms{hz_part}"
         cv2.putText(
             frame_bgr,
             lat_text,
@@ -171,6 +178,62 @@ def draw_hud(
             cv2.FONT_HERSHEY_SIMPLEX,
             0.6,
             (200, 230, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    if secondary_label:
+        sec_ratio_part = f" ({secondary_ratio:.2f})" if secondary_ratio is not None else ""
+        sec_text = f"SEC: {secondary_label}{sec_ratio_part}"
+        sec_color = (0, 255, 0) if secondary_pinching else (255, 200, 120)
+        cv2.putText(
+            frame_bgr,
+            sec_text,
+            (width - 300, 102),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (20, 20, 20),
+            4,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            frame_bgr,
+            sec_text,
+            (width - 300, 102),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            sec_color,
+            2,
+            cv2.LINE_AA,
+        )
+
+    # Per-hand floating role/gesture/ratio labels near each wrist
+    if primary_anchor is not None:
+        px = max(10, min(width - 220, int(primary_anchor[0] * width) - 40))
+        py = max(60, min(height - 30, int(primary_anchor[1] * height) + 22))
+        p_ratio_str = f" {left_ratio:.2f}" if left_ratio is not None else ""
+        cv2.putText(
+            frame_bgr,
+            f"PRI: {gesture_label}{p_ratio_str}",
+            (px, py),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            config.PRIMARY_LANDMARK_COLOR,
+            2,
+            cv2.LINE_AA,
+        )
+
+    if secondary_anchor is not None and secondary_label:
+        sx = max(10, min(width - 220, int(secondary_anchor[0] * width) - 40))
+        sy = max(60, min(height - 30, int(secondary_anchor[1] * height) + 22))
+        s_ratio_str = f" {secondary_ratio:.2f}" if secondary_ratio is not None else ""
+        cv2.putText(
+            frame_bgr,
+            f"SEC: {secondary_label}{s_ratio_str}",
+            (sx, sy),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            config.SECONDARY_LANDMARK_COLOR,
             2,
             cv2.LINE_AA,
         )
