@@ -16,12 +16,12 @@ FRAME_HEIGHT = CAMERA_HEIGHT
 MIRROR_FRAME = True       # Flip horizontally so movement feels natural
 
 # --- Active Tracking Box (Normalized 0.0 to 1.0) ---
-# Maps this inner region of the camera frame to your full screen,
-# making it easy to reach screen corners without over-stretching your arm.
-BOX_MARGIN_LEFT = 0.15
-BOX_MARGIN_RIGHT = 0.15
-BOX_MARGIN_TOP = 0.15
-BOX_MARGIN_BOTTOM = 0.25
+# Maps this inner region of the camera frame to your full screen.
+# A larger box requires slightly more hand travel per screen pixel, giving finer control.
+BOX_MARGIN_LEFT = 0.10
+BOX_MARGIN_RIGHT = 0.10
+BOX_MARGIN_TOP = 0.10
+BOX_MARGIN_BOTTOM = 0.18
 
 # --- Screen Safety Margin ---
 # Keep the cursor a few pixels inside the screen edges so normal hand
@@ -35,33 +35,33 @@ SMOOTHNESS_PRESET = "Balanced"
 
 SMOOTHNESS_PRESETS = {
     "Precise": {
-        "ONE_EURO_MIN_CUTOFF": 0.7,
-        "ONE_EURO_BETA": 0.004,
-        "LANDMARK_ONE_EURO_MIN_CUTOFF": 1.0,
+        "ONE_EURO_MIN_CUTOFF": 0.55,
+        "ONE_EURO_BETA": 0.005,
+        "LANDMARK_ONE_EURO_MIN_CUTOFF": 0.85,
         "LANDMARK_ONE_EURO_BETA": 0.012,
         "CURSOR_PREDICTION_MS": 6.0,
-        "ACCEL_SLOW_GAIN": 0.60,
-        "ACCEL_FAST_GAIN": 1.35,
+        "ACCEL_SLOW_GAIN": 0.50,
+        "ACCEL_FAST_GAIN": 0.90,
         "ACCEL_SPEED_THRESHOLD": 0.70,
     },
     "Balanced": {
-        "ONE_EURO_MIN_CUTOFF": 1.0,
+        "ONE_EURO_MIN_CUTOFF": 0.75,
         "ONE_EURO_BETA": 0.007,
-        "LANDMARK_ONE_EURO_MIN_CUTOFF": 1.5,
+        "LANDMARK_ONE_EURO_MIN_CUTOFF": 1.2,
         "LANDMARK_ONE_EURO_BETA": 0.02,
-        "CURSOR_PREDICTION_MS": 12.0,
-        "ACCEL_SLOW_GAIN": 0.75,
-        "ACCEL_FAST_GAIN": 1.65,
+        "CURSOR_PREDICTION_MS": 10.0,
+        "ACCEL_SLOW_GAIN": 0.60,
+        "ACCEL_FAST_GAIN": 1.00,
         "ACCEL_SPEED_THRESHOLD": 0.60,
     },
     "Fast": {
-        "ONE_EURO_MIN_CUTOFF": 1.5,
+        "ONE_EURO_MIN_CUTOFF": 1.2,
         "ONE_EURO_BETA": 0.015,
-        "LANDMARK_ONE_EURO_MIN_CUTOFF": 2.2,
+        "LANDMARK_ONE_EURO_MIN_CUTOFF": 1.8,
         "LANDMARK_ONE_EURO_BETA": 0.04,
-        "CURSOR_PREDICTION_MS": 18.0,
-        "ACCEL_SLOW_GAIN": 0.90,
-        "ACCEL_FAST_GAIN": 2.10,
+        "CURSOR_PREDICTION_MS": 16.0,
+        "ACCEL_SLOW_GAIN": 0.75,
+        "ACCEL_FAST_GAIN": 1.35,
         "ACCEL_SPEED_THRESHOLD": 0.45,
     },
 }
@@ -89,17 +89,23 @@ CURSOR_UPDATE_HZ = 144          # Target cursor update frequency in Hz
 CURSOR_PREDICTION_MS = _ACTIVE_PRESET["CURSOR_PREDICTION_MS"]
 CURSOR_DEADZONE_PX = 2          # Ignore tiny movements smaller than this many pixels
 
+# Pointer landmark & cursor control
+POINTER_LANDMARK = "INDEX_BLEND"    # "INDEX_TIP" (8), "INDEX_DIP" (7), "INDEX_PIP" (6), "INDEX_BLEND" (avg 8 & 6)
+CURSOR_SENSITIVITY = 1.0            # Multiplies movement from active-box center (< 1.0 = slower/finer)
+MAX_CURSOR_SPEED_PX_PER_SEC = 2400.0  # Clamp sudden glitch jumps in screen pixels/sec
+
 # Speed-based pointer acceleration (normalized box units/sec)
 ACCEL_ENABLED = True
-ACCEL_SLOW_GAIN = _ACTIVE_PRESET["ACCEL_SLOW_GAIN"]
+PRECISION_GAIN = _ACTIVE_PRESET["ACCEL_SLOW_GAIN"]
+ACCEL_SLOW_GAIN = PRECISION_GAIN
 ACCEL_FAST_GAIN = _ACTIVE_PRESET["ACCEL_FAST_GAIN"]
 ACCEL_SPEED_THRESHOLD = _ACTIVE_PRESET["ACCEL_SPEED_THRESHOLD"]
 
 # Pinch anchoring & dropout grace
-PINCH_ANCHOR_MS = 100           # Snap click to cursor position this many ms before pinch
+PINCH_ANCHOR_MS = 120           # Snap click to cursor position this many ms before pinch
 PINCH_HISTORY_MS = 300          # How long to keep cursor position history
 HAND_DROPOUT_GRACE_MS = 120     # Tolerate brief missing-hand frames before releasing drag
-DRAG_DEADZONE_PX = 12           # Press becomes drag if cursor moves > this px or hold passes
+DRAG_DEADZONE_PX = 15           # Pinch-drag requires moving > this px after hold (when enabled)
 
 # --- Low-Light Handling ---
 LOW_LIGHT_THRESHOLD = 65.0  # Grayscale mean (0-255) below which LOW LIGHT warning appears
@@ -127,8 +133,9 @@ RIGHT_PINCH_START_RATIO = 0.35  # Thumb + Middle pinch engage threshold
 RIGHT_PINCH_RELEASE_RATIO = 0.45
 
 DOUBLE_CLICK_WINDOW = 0.50      # Seconds allowed between two quick pinches (Option A)
-DRAG_HOLD_TIME = 0.30           # Hold left pinch this long to start dragging
-PINCH_FREEZE_TIME = 0.12        # Briefly steady cursor when a pinch starts
+DRAG_HOLD_TIME = 0.60           # Hold left pinch this long (if ENABLE_PINCH_DRAG) before dragging
+PINCH_DRAG_HOLD_TIME = DRAG_HOLD_TIME
+PINCH_FREEZE_TIME = 0.14        # Briefly steady cursor when a pinch starts
 LEFT_CLICK_COOLDOWN = 0.15      # Minimum seconds between left clicks to prevent bounce
 LEFT_CLICK_FLASH_TIME = 0.50    # Seconds to display "LEFT CLICK" after a click
 PINCH_HISTORY_FRAMES = 3        # Check last N frames so quick pinches are never missed
@@ -167,7 +174,7 @@ ENABLE_LEFT_CLICK = True
 ENABLE_RIGHT_CLICK = True
 ENABLE_MIDDLE_CLICK = True
 ENABLE_DOUBLE_CLICK = True
-ENABLE_PINCH_DRAG = True
+ENABLE_PINCH_DRAG = False       # Default drag is fist-drag; pinch is click-only unless enabled
 ENABLE_FIST_DRAG = True
 ENABLE_SCROLL = True
 ENABLE_PALM_PAUSE = True

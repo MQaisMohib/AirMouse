@@ -446,6 +446,10 @@ class MouseController:
         box_h = 1.0 - config.BOX_MARGIN_TOP - config.BOX_MARGIN_BOTTOM
         rel_x = (norm_x - config.BOX_MARGIN_LEFT) / max(box_w, 1e-6)
         rel_y = (norm_y - config.BOX_MARGIN_TOP) / max(box_h, 1e-6)
+        sens = config.CURSOR_SENSITIVITY
+        if sens != 1.0:
+            rel_x = 0.5 + (rel_x - 0.5) * sens
+            rel_y = 0.5 + (rel_y - 0.5) * sens
         return min(max(rel_x, 0.0), 1.0), min(max(rel_y, 0.0), 1.0)
 
     def _box_to_screen(self, box_x: float, box_y: float) -> Tuple[float, float]:
@@ -536,6 +540,23 @@ class MouseController:
 
         target_x, target_y = self._box_to_screen(self._accel_box_x, self._accel_box_y)
         target_x, target_y = self._clamp_screen(target_x, target_y)
+
+        # Clamp sudden glitch jumps to MAX_CURSOR_SPEED_PX_PER_SEC
+        with self._lock:
+            prev_tx = self._target_x
+            prev_ty = self._target_y
+            prev_t = self._target_time
+        if prev_tx is not None and prev_ty is not None and prev_t > 0.0:
+            dt_jump = max(now - prev_t, 1e-4)
+            max_step = config.MAX_CURSOR_SPEED_PX_PER_SEC * dt_jump
+            jx = target_x - prev_tx
+            jy = target_y - prev_ty
+            dist = math.hypot(jx, jy)
+            if dist > max_step and dist > 1e-6:
+                scale = max_step / dist
+                target_x = prev_tx + jx * scale
+                target_y = prev_ty + jy * scale
+                target_x, target_y = self._clamp_screen(target_x, target_y)
 
         with self._lock:
             self._frozen = False

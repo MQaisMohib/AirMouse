@@ -64,7 +64,8 @@ class TestLeftClick(unittest.TestCase):
         self.assertIsNotNone(r0.left_ratio)
         self.assertFalse(r0.is_left_pinching)
 
-        # Quick pinch fires on pinch START confirmation and flashes 0.5s LEFT CLICK
+        # Quick pinch (2 stable frames to pass 3-frame median) fires on start and flashes 0.5s
+        detector.update(pinched, now=1.01)
         r1 = detector.update(pinched, now=1.02)
         self.assertTrue(r1.is_left_pinching)
         self.assertTrue(r1.left_click)
@@ -108,11 +109,13 @@ class TestLeftClick(unittest.TestCase):
         detector.update(open_hand, now=1.18)
 
         # Intentional second pinch after cooldown within DOUBLE_CLICK_WINDOW works
+        detector.update(pinched, now=1.22)
         r_second_pinch = detector.update(pinched, now=1.25)
         self.assertTrue(r_second_pinch.is_left_pinching)
         self.assertTrue(r_second_pinch.left_click)
         detector.update(open_hand, now=1.28)
-        r_second_rel = detector.update(open_hand, now=1.31)
+        detector.update(open_hand, now=1.31)
+        r_second_rel = detector.update(open_hand, now=1.34)
         self.assertFalse(r_second_rel.left_click)
 
 

@@ -63,36 +63,37 @@ class TestSmoothnessPhase7(unittest.TestCase):
 
     def test_dropout_grace_holds_drag_inside_120ms_and_releases_after(self):
         detector = GestureDetector()
-        pinched = make_pinch_landmarks()
+        fist = make_fist_landmarks()
 
-        detector.update(pinched, now=1.00)
-        detector.update(pinched, now=1.03)
-        r_drag = detector.update(pinched, now=1.35)
+        detector.update(fist, now=1.00)
+        detector.update(fist, now=1.03)
+        r_drag = detector.update(fist, now=1.20)
         self.assertTrue(r_drag.start_drag)
 
         # Missing hand for 80 ms (< 120 ms grace) -> do NOT release drag
-        r_grace = detector.update(None, now=1.43)
+        r_grace = detector.update(None, now=1.28)
         self.assertEqual(r_grace.label, "Dropout Grace")
         self.assertFalse(r_grace.end_drag)
 
         # Missing hand for 150 ms (> 120 ms grace) -> release drag
-        r_lost = detector.update(None, now=1.51)
+        r_lost = detector.update(None, now=1.36)
         self.assertEqual(r_lost.label, "No Hand")
         self.assertTrue(r_lost.end_drag)
 
-    def test_drag_deadzone_promotes_to_drag_when_cursor_moves_past_12px(self):
+    def test_drag_deadzone_promotes_to_drag_when_cursor_moves_past_15px(self):
         detector = GestureDetector()
         pinched = make_pinch_landmarks()
 
-        detector.update(pinched, now=1.00, cursor_target=(500.0, 500.0))
-        r_hold = detector.update(pinched, now=1.03, cursor_target=(505.0, 500.0))
-        self.assertTrue(r_hold.is_left_pinching)
-        self.assertFalse(r_hold.start_drag)
+        with patch.object(config, "ENABLE_PINCH_DRAG", True):
+            detector.update(pinched, now=1.00, cursor_target=(500.0, 500.0))
+            r_hold = detector.update(pinched, now=1.62, cursor_target=(505.0, 500.0))
+            self.assertTrue(r_hold.is_left_pinching)
+            self.assertFalse(r_hold.start_drag)
 
-        # Move > DRAG_DEADZONE_PX (12 px) before DRAG_HOLD_TIME (0.30s) -> starts drag
-        r_drag = detector.update(pinched, now=1.06, cursor_target=(520.0, 500.0))
-        self.assertTrue(r_drag.start_drag)
-        self.assertEqual(r_drag.label, "Dragging")
+            # Move > DRAG_DEADZONE_PX (15 px) after 0.6s hold -> starts drag
+            r_drag = detector.update(pinched, now=1.68, cursor_target=(530.0, 500.0))
+            self.assertTrue(r_drag.start_drag)
+            self.assertEqual(r_drag.label, "Dragging")
 
     def test_acceleration_curve_slow_vs_fast(self):
         slow_gain = MouseController.compute_accel_gain(0.05)

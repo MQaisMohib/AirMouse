@@ -92,6 +92,7 @@ class GestureDetector:
         self._last_right_click_time = 0.0
         self._last_middle_click_time = 0.0
         self._pinch_start_pos: Optional[Tuple[float, float]] = None
+        self._pinch_hold_anchor_pos: Optional[Tuple[float, float]] = None
 
         # Primary ratio smoothers & short raw pinch history
         self._p_left_smoother = RatioSmoother()
@@ -178,6 +179,7 @@ class GestureDetector:
         self._last_left_click_time = 0.0
         self._last_left_click_any_time = 0.0
         self._pinch_start_pos = None
+        self._pinch_hold_anchor_pos = None
         self._primary_last_seen = None
         self._secondary_last_seen = None
         self._scroll_lockout_until = 0.0
@@ -813,9 +815,10 @@ class GestureDetector:
         in_scroll_lockout = now < self._scroll_lockout_until
         result = GestureResult(label="Cursor Move", allow_cursor_move=True)
 
-        # --- 3. Left Pinch (Thumb + Index): Click on Pinch Start, Double-Click (Option A), Drag ---
+        # --- 3. Left Pinch (Thumb + Index): Click on Confirmed Pinch, Double-Click (Option A), Optional Drag ---
         left_pinch_enabled = config.ENABLE_LEFT_CLICK or config.ENABLE_PINCH_DRAG
-        pinch_dipped = any(r < config.PINCH_START_RATIO for r in self._left_raw_history)
+        med_left = statistics.median(self._left_raw_history) if self._left_raw_history else raw_left
+        pinch_confirmed = med_left < config.PINCH_START_RATIO
         if left_pinch_enabled:
             if not self._left_pinching:
                 blocked_reason = "none"
@@ -828,18 +831,19 @@ class GestureDetector:
                 elif not config.ENABLE_LEFT_CLICK and not config.ENABLE_PINCH_DRAG:
                     blocked_reason = "toggle_off"
 
-                if pinch_dipped or raw_left < config.PINCH_RELEASE_RATIO:
-                    self._debug_click_log(now, raw_left, "idle", blocked_reason)
+                if pinch_confirmed or raw_left < config.PINCH_RELEASE_RATIO:
+                    self._debug_click_log(now, med_left, "idle", blocked_reason)
 
-                if pinch_dipped and blocked_reason != "none":
+                if pinch_confirmed and blocked_reason != "none":
                     self._left_raw_history.clear()
-                elif pinch_dipped and blocked_reason == "none":
+                elif pinch_confirmed and blocked_reason == "none":
                     self._left_pinching = True
                     self._left_pinch_start_time = now
                     self._drag_started = False
                     self._right_pinching = False
                     self._middle_pinching = False
                     self._pinch_start_pos = cursor_target
+                    self._pinch_hold_anchor_pos = None
                     result.anchor_cursor = True
                     result.allow_cursor_move = False
 
@@ -858,18 +862,24 @@ class GestureDetector:
                             self._last_left_click_time = now if config.ENABLE_DOUBLE_CLICK else 0.0
                             self._set_flash("LEFT CLICK", now, duration=config.LEFT_CLICK_FLASH_TIME)
                         result.label = self._flash_label
+                        if config.DEBUG_CLICK:
+                            print(
+                                f"[DEBUG_CLICK] CLICK t={now:.3f} ratio={med_left:.3f} "
+                                f"start_pos={self._pinch_start_pos} click_pos={cursor_target}"
+                            )
                     else:
-                        self._debug_click_log(now, raw_left, "pinch_start", "toggle_off")
+                        self._debug_click_log(now, med_left, "pinch_start", "toggle_off")
             else:
                 self._debug_click_log(
                     now,
-                    raw_left,
+                    med_left,
                     "dragging" if self._drag_started else "pinching",
                     "freeze" if (now - self._left_pinch_start_time) < config.PINCH_FREEZE_TIME else "none",
                 )
-                if raw_left > config.PINCH_RELEASE_RATIO and left_ratio > config.PINCH_RELEASE_RATIO:
+                if med_left > config.PINCH_RELEASE_RATIO:
                     self._left_pinching = False
                     self._pinch_start_pos = None
+                    self._pinch_hold_anchor_pos = None
                     self._left_raw_history.clear()
                     if self._drag_started:
                         result.end_drag = True
@@ -880,25 +890,35 @@ class GestureDetector:
 
             if self._left_pinching:
                 pinch_elapsed = now - self._left_pinch_start_time
-                moved_past_deadzone = False
-                if self._pinch_start_pos is not None and cursor_target is not None:
-                    moved_past_deadzone = (
-                        math.hypot(
-                            cursor_target[0] - self._pinch_start_pos[0],
-                            cursor_target[1] - self._pinch_start_pos[1],
+                held_long_enough = pinch_elapsed >= config.PINCH_DRAG_HOLD_TIME
+                moved_after_hold = False
+                if held_long_enough and config.ENABLE_PINCH_DRAG:
+                    if self._pinch_hold_anchor_pos is None:
+                        self._pinch_hold_anchor_pos = cursor_target
+                    if self._pinch_hold_anchor_pos is not None and cursor_target is not None:
+                        moved_after_hold = (
+                            math.hypot(
+                                cursor_target[0] - self._pinch_hold_anchor_pos[0],
+                                cursor_target[1] - self._pinch_hold_anchor_pos[1],
+                            )
+                            > config.DRAG_DEADZONE_PX
                         )
-                        > config.DRAG_DEADZONE_PX
-                    )
 
                 if (
                     config.ENABLE_PINCH_DRAG
                     and not in_scroll_lockout
                     and not self._drag_started
-                    and (pinch_elapsed >= config.DRAG_HOLD_TIME or moved_past_deadzone)
+                    and held_long_enough
+                    and moved_after_hold
                 ):
                     self._drag_started = True
                     self._drag_source = "pinch"
                     result.start_drag = True
+                    if config.DEBUG_CLICK:
+                        print(
+                            f"[DEBUG_CLICK] DRAG_START t={now:.3f} elapsed={pinch_elapsed:.3f} "
+                            f"start_pos={self._pinch_start_pos} curr_pos={cursor_target}"
+                        )
 
                 if self._drag_started:
                     result.label = "Dragging"
@@ -915,8 +935,8 @@ class GestureDetector:
                         result.allow_cursor_move = False
                 return _with_pinch_info(result)
         else:
-            if pinch_dipped:
-                self._debug_click_log(now, raw_left, "disabled", "toggle_off")
+            if pinch_confirmed:
+                self._debug_click_log(now, med_left, "disabled", "toggle_off")
             self._left_pinching = False
             self._drag_started = False
             self._last_left_click_time = 0.0

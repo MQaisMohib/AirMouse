@@ -58,6 +58,18 @@ class GlobalHotkeys:
         return toggle_pause, quit_app
 
 
+def get_pointer_coords(landmarks, mode: str = config.POINTER_LANDMARK) -> tuple[float, float]:
+    """Return normalized (x, y) for the configured pointer landmark."""
+    if mode == "INDEX_TIP":
+        return landmarks[8][0], landmarks[8][1]
+    if mode == "INDEX_DIP":
+        return landmarks[7][0], landmarks[7][1]
+    if mode == "INDEX_PIP":
+        return landmarks[6][0], landmarks[6][1]
+    # Default "INDEX_BLEND": average of tip (8) and PIP (6) for steadier clicks
+    return (landmarks[8][0] + landmarks[6][0]) * 0.5, (landmarks[8][1] + landmarks[6][1]) * 0.5
+
+
 def main() -> None:
     """Run the AirMouse Phase 7 loop."""
     cap = None
@@ -180,8 +192,8 @@ def main() -> None:
                 if action.switch_window != 0:
                     mouse.switch_window(forward=(action.switch_window > 0))
                 if action.allow_cursor_move and primary_lm is not None:
-                    index_tip = primary_lm[8]
-                    mouse.move_cursor(index_tip[0], index_tip[1], timestamp=now)
+                    px, py = get_pointer_coords(primary_lm, config.POINTER_LANDMARK)
+                    mouse.move_cursor(px, py, timestamp=now)
                 elif primary_lm is None and action.label == "No Hand":
                     mouse.reset_smoothing()
                     mouse.release_all()

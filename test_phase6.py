@@ -313,7 +313,7 @@ class TestGestureToggles(unittest.TestCase):
 
 
 class TestLeftClickReliability(unittest.TestCase):
-    def test_one_frame_quick_pinch_registers(self):
+    def test_quick_pinch_gives_one_click_and_no_drag(self):
         detector = GestureDetector()
         open_hand = make_landmarks()
         pinched = make_landmarks(
@@ -322,12 +322,77 @@ class TestLeftClickReliability(unittest.TestCase):
             index_pip_xy=(0.50, 0.38),
         )
         detector.update(open_hand, now=1.00)
-        r_pinch = detector.update(pinched, now=1.03)
+        # Single-frame spike is rejected by 3-frame median; 2nd frame confirms pinch
+        r_spike = detector.update(pinched, now=1.02)
+        self.assertFalse(r_spike.left_click)
+        r_pinch = detector.update(pinched, now=1.04)
         self.assertTrue(r_pinch.left_click)
         self.assertTrue(r_pinch.is_left_pinching)
-        r_rel = detector.update(open_hand, now=1.06)
+        self.assertFalse(r_pinch.start_drag)
+        detector.update(open_hand, now=1.07)
+        r_rel = detector.update(open_hand, now=1.10)
         self.assertFalse(r_rel.left_click)
         self.assertFalse(r_rel.is_left_pinching)
+        self.assertFalse(r_rel.start_drag)
+
+    def test_hold_03s_gives_no_drag_when_pinch_drag_disabled(self):
+        detector = GestureDetector()
+        open_hand = make_landmarks()
+        pinched = make_landmarks(
+            thumb_xy=(0.50, 0.42),
+            index_tip_xy=(0.52, 0.42),
+            index_pip_xy=(0.50, 0.38),
+        )
+        self.assertFalse(config.ENABLE_PINCH_DRAG)
+        detector.update(open_hand, now=0.98, cursor_target=(500.0, 500.0))
+        detector.update(pinched, now=1.00, cursor_target=(500.0, 500.0))
+        r1 = detector.update(pinched, now=1.03, cursor_target=(500.0, 500.0))
+        self.assertTrue(r1.left_click)
+        r_hold = detector.update(pinched, now=1.35, cursor_target=(560.0, 500.0))
+        self.assertFalse(r_hold.start_drag)
+        self.assertIn(r_hold.label, ("LEFT CLICK", "Pinch Hold"))
+
+    def test_pinch_drag_enabled_requires_06s_hold_and_movement(self):
+        detector = GestureDetector()
+        pinched = make_landmarks(
+            thumb_xy=(0.50, 0.42),
+            index_tip_xy=(0.52, 0.42),
+            index_pip_xy=(0.50, 0.38),
+        )
+        with patch.object(config, "ENABLE_PINCH_DRAG", True):
+            detector.update(pinched, now=1.00, cursor_target=(500.0, 500.0))
+            detector.update(pinched, now=1.02, cursor_target=(500.0, 500.0))
+            # Moved >15 px before 0.6s hold -> no drag yet
+            r_early = detector.update(pinched, now=1.30, cursor_target=(530.0, 500.0))
+            self.assertFalse(r_early.start_drag)
+
+            # Reached 0.6s hold without moving after hold -> no drag yet
+            r_hold = detector.update(pinched, now=1.65, cursor_target=(530.0, 500.0))
+            self.assertFalse(r_hold.start_drag)
+
+            # Moved >15 px after 0.6s hold -> starts drag
+            r_drag = detector.update(pinched, now=1.70, cursor_target=(550.0, 500.0))
+            self.assertTrue(r_drag.start_drag)
+            self.assertEqual(r_drag.label, "Dragging")
+
+    def test_anchored_click_position_ignores_drift_during_pinch(self):
+        with patch("mouse_controller.pyautogui.size", return_value=(1920, 1080)), \
+             patch("mouse_controller._win32_set_cursor_pos") as mock_set_pos:
+            mouse = MouseController()
+            # Steady pre-pinch target around (0.30, 0.30)
+            mouse.move_cursor(0.30, 0.30, timestamp=1.00)
+            pre_pinch_target = mouse.get_cursor_target()
+            mouse.move_cursor(0.30, 0.30, timestamp=1.05)
+            # Sudden finger-curl drift right before pinch confirms
+            mouse.move_cursor(0.55, 0.55, timestamp=1.15)
+            drifted_target = mouse.get_cursor_target()
+            self.assertGreater(drifted_target[0], pre_pinch_target[0] + 100)
+
+            mouse.anchor_cursor(now=1.16)
+            anchored = mouse.get_cursor_target()
+            self.assertAlmostEqual(anchored[0], pre_pinch_target[0], delta=5)
+            self.assertAlmostEqual(anchored[1], pre_pinch_target[1], delta=5)
+            self.assertGreaterEqual(mock_set_pos.call_count, 1)
 
     def test_noisy_pinch_does_not_double_fire(self):
         detector = GestureDetector()
@@ -337,7 +402,6 @@ class TestLeftClickReliability(unittest.TestCase):
             index_tip_xy=(0.52, 0.42),
             index_pip_xy=(0.50, 0.38),
         )
-        # Jitter inside hysteresis band (ratio ~0.47, between 0.40 and 0.52)
         hysteresis_jitter = make_landmarks(
             thumb_xy=(0.40, 0.42),
             index_tip_xy=(0.52, 0.42),
@@ -347,11 +411,12 @@ class TestLeftClickReliability(unittest.TestCase):
         clicks = 0
         for t, lm in [
             (1.03, pinched),
-            (1.06, hysteresis_jitter),
-            (1.09, pinched),
-            (1.12, hysteresis_jitter),
-            (1.15, open_hand),
-            (1.18, open_hand),
+            (1.05, pinched),
+            (1.08, hysteresis_jitter),
+            (1.11, pinched),
+            (1.14, hysteresis_jitter),
+            (1.17, open_hand),
+            (1.20, open_hand),
         ]:
             if detector.update(lm, now=t).left_click:
                 clicks += 1
@@ -366,18 +431,19 @@ class TestLeftClickReliability(unittest.TestCase):
             index_pip_xy=(0.50, 0.38),
         )
         detector.update(open_hand, now=1.00)
-        r1 = detector.update(pinched, now=1.03)
+        detector.update(pinched, now=1.02)
+        r1 = detector.update(pinched, now=1.04)
         self.assertTrue(r1.left_click)
         self.assertTrue(r1.is_left_pinching)
 
         # 1-frame hand dropout inside grace keeps pinch active without double-firing
-        r_drop = detector.update(None, now=1.06)
+        r_drop = detector.update(None, now=1.07)
         self.assertEqual(r_drop.label, "Dropout Grace")
         self.assertTrue(r_drop.is_left_pinching)
         self.assertFalse(r_drop.left_click)
 
         # Hand returns still pinched -> no extra click
-        r_back = detector.update(pinched, now=1.09)
+        r_back = detector.update(pinched, now=1.10)
         self.assertTrue(r_back.is_left_pinching)
         self.assertFalse(r_back.left_click)
 
@@ -390,21 +456,37 @@ class TestLeftClickReliability(unittest.TestCase):
             index_pip_xy=(0.50, 0.38),
         )
         detector.update(open_hand, now=1.00)
-        r1 = detector.update(pinched, now=1.03)
+        detector.update(pinched, now=1.02)
+        r1 = detector.update(pinched, now=1.04)
         self.assertTrue(r1.left_click)
         self.assertEqual(r1.label, "LEFT CLICK")
 
-        detector.update(open_hand, now=1.06)
-        detector.update(open_hand, now=1.09)
+        detector.update(open_hand, now=1.07)
+        detector.update(open_hand, now=1.10)
+        detector.update(open_hand, now=1.13)
 
         # Second pinch within DOUBLE_CLICK_WINDOW fires exactly one more click
-        r2 = detector.update(pinched, now=1.25)
+        detector.update(pinched, now=1.24)
+        r2 = detector.update(pinched, now=1.27)
         self.assertTrue(r2.left_click)
         self.assertEqual(r2.label, "Double Click")
 
-        detector.update(open_hand, now=1.28)
-        r3 = detector.update(open_hand, now=1.31)
+        detector.update(open_hand, now=1.30)
+        detector.update(open_hand, now=1.33)
+        r3 = detector.update(open_hand, now=1.36)
         self.assertFalse(r3.left_click)
+
+    def test_glitch_jump_is_clamped(self):
+        with patch("mouse_controller.pyautogui.size", return_value=(1920, 1080)), \
+             patch("mouse_controller._win32_set_cursor_pos"):
+            mouse = MouseController()
+            mouse.move_cursor(0.20, 0.20, timestamp=1.00)
+            p1 = mouse.get_cursor_target()
+            # Sudden huge jump in 16 ms -> must be clamped to MAX_CURSOR_SPEED_PX_PER_SEC * dt
+            mouse.move_cursor(0.90, 0.90, timestamp=1.016)
+            p2 = mouse.get_cursor_target()
+            step = ((p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2) ** 0.5
+            self.assertLessEqual(step, config.MAX_CURSOR_SPEED_PX_PER_SEC * 0.016 + 1.0)
 
 
 if __name__ == "__main__":

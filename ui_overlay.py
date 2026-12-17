@@ -144,13 +144,26 @@ def draw_hud(
     )
 
     if left_click_flash:
-        badge_text = "LEFT CLICK"
-        cv2.rectangle(frame_bgr, (width - 210, 56), (width - 14, 94), (0, 140, 0), -1)
-        cv2.rectangle(frame_bgr, (width - 210, 56), (width - 14, 94), (0, 255, 0), 2)
+        badge_text = "CLICK"
+        cv2.rectangle(frame_bgr, (width - 170, 56), (width - 14, 94), (0, 140, 0), -1)
+        cv2.rectangle(frame_bgr, (width - 170, 56), (width - 14, 94), (0, 255, 0), 2)
         cv2.putText(
             frame_bgr,
             badge_text,
-            (width - 196, 83),
+            (width - 145, 83),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+    elif "Drag" in gesture_label or "Drag" in secondary_label:
+        cv2.rectangle(frame_bgr, (width - 170, 56), (width - 14, 94), (0, 110, 200), -1)
+        cv2.rectangle(frame_bgr, (width - 170, 56), (width - 14, 94), (0, 200, 255), 2)
+        cv2.putText(
+            frame_bgr,
+            "DRAG",
+            (width - 135, 83),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.75,
             (255, 255, 255),
